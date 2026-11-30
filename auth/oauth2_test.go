@@ -356,7 +356,9 @@ func TestConfigRefreshTokenWithSecret(t *testing.T) {
 			testGrantType:   "refresh_token",
 			"refresh_token": testRefreshToken,
 		}, "client_id", "client_secret")
-		http.Error(w, "denied", http.StatusUnauthorized)
+		// Echo what a careless client could surface from the error body.
+		_, password, _ := r.BasicAuth()
+		http.Error(w, "denied: "+r.Header.Get("Authorization")+" "+password, http.StatusUnauthorized)
 	}))
 	defer srv.Close()
 

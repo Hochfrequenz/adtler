@@ -31,7 +31,8 @@ func GeneratePKCE() (verifier, challenge string, err error) {
 
 // AuthorizeURL builds the SAP on-premise OAuth2 authorization URL using PKCE
 // (S256 method). It is OnPremiseConfig(host, clientID, false).AuthorizeURL.
-// The returned URL is:
+// An empty codeChallenge leaves out the PKCE parameters (see
+// Config.AuthorizeURL). With a challenge, the returned URL is:
 //
 //	{host}/sap/bc/sec/oauth2/authorize?response_type=code&client_id=...&redirect_uri=...&code_challenge=...&code_challenge_method=S256
 func AuthorizeURL(host, clientID, redirectURI, codeChallenge string) string {
@@ -185,6 +186,7 @@ func (c Config) RefreshToken(refreshToken string) (TokenData, error) {
 
 // ExchangeCode exchanges an authorization code for tokens using the PKCE flow
 // against an SAP on-premise system; it is OnPremiseConfig(...).ExchangeCode.
+// An empty codeVerifier leaves out the PKCE parameter (see Config.ExchangeCode).
 // Use Config for any other authorization server.
 func ExchangeCode(host, clientID, code, codeVerifier, redirectURI string, tlsSkipVerify bool) (TokenData, error) {
 	return OnPremiseConfig(host, clientID, tlsSkipVerify).ExchangeCode(code, codeVerifier, redirectURI)
