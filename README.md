@@ -61,7 +61,7 @@ plus `adt.NewClientRegistry` — see [`adt/`](./adt) for details.
 | [`adt/`](./adt) | HTTP client for the SAP ADT REST API. All operations: source, transports, locks, activation, syntax check, ATC, unit tests, ... |
 | [`adt/adtxml/`](./adt/adtxml) | XML marshalling types used by `adt/` |
 | [`adt/custexport/`](./adt/custexport) | SAP customizing-table export (SQLite/JSON) |
-| [`auth/`](./auth) | OAuth2 PKCE flow and on-disk token storage |
+| [`auth/`](./auth) | OAuth2 authorization-code flow (on-premise PKCE, or a configurable server with client secret such as BTP XSUAA) and on-disk token storage |
 
 ## Configuration
 
