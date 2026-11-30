@@ -29,21 +29,34 @@ func GeneratePKCE() (verifier, challenge string, err error) {
 	return verifier, challenge, nil
 }
 
-// AuthorizeURL builds the SAP OAuth2 authorization URL using PKCE (S256 method).
+// AuthorizeURL builds the SAP on-premise OAuth2 authorization URL using PKCE
+// (S256 method). It is OnPremiseConfig(host, clientID, false).AuthorizeURL.
 // The returned URL is:
 //
 //	{host}/sap/bc/sec/oauth2/authorize?response_type=code&client_id=...&redirect_uri=...&code_challenge=...&code_challenge_method=S256
 func AuthorizeURL(host, clientID, redirectURI, codeChallenge string) string {
-	base := strings.TrimRight(host, "/") + "/sap/bc/sec/oauth2/authorize"
+	return OnPremiseConfig(host, clientID, false).AuthorizeURL(redirectURI, codeChallenge)
+}
 
+// AuthorizeURL builds the authorization URL for c. An empty codeChallenge
+// leaves out code_challenge and code_challenge_method (no PKCE); otherwise
+// the S256 method is announced. A query string already present on AuthURL is
+// kept.
+func (c Config) AuthorizeURL(redirectURI, codeChallenge string) string {
 	q := url.Values{}
 	q.Set("response_type", "code")
-	q.Set("client_id", clientID)
+	q.Set("client_id", c.ClientID)
 	q.Set("redirect_uri", redirectURI)
-	q.Set("code_challenge", codeChallenge)
-	q.Set("code_challenge_method", "S256")
+	if codeChallenge != "" {
+		q.Set("code_challenge", codeChallenge)
+		q.Set("code_challenge_method", "S256")
+	}
 
-	return base + "?" + q.Encode()
+	sep := "?"
+	if strings.Contains(c.AuthURL, "?") {
+		sep = "&"
+	}
+	return c.AuthURL + sep + q.Encode()
 }
 
 // tokenResponse is the JSON shape returned by the SAP token endpoint.

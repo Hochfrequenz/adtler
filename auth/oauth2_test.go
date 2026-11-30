@@ -369,3 +369,62 @@ func TestConfigRefreshTokenWithSecret(t *testing.T) {
 		t.Errorf("error text leaks the client secret: %v", err)
 	}
 }
+
+const testUAAAuthURL = "https://uaa.example.com/oauth/authorize"
+
+func TestConfigAuthorizeURLWithoutPKCE(t *testing.T) {
+	c := Config{AuthURL: testUAAAuthURL, ClientID: "client-a"}
+	u, err := url.Parse(c.AuthorizeURL(testRedirectURI, ""))
+	if err != nil {
+		t.Fatalf("invalid URL: %v", err)
+	}
+	if u.Path != "/oauth/authorize" {
+		t.Errorf("path: got %q, want /oauth/authorize", u.Path)
+	}
+	q := u.Query()
+	for k, want := range map[string]string{
+		"response_type": "code",
+		"client_id":     "client-a",
+		"redirect_uri":  testRedirectURI,
+	} {
+		if got := q.Get(k); got != want {
+			t.Errorf("%s: got %q, want %q", k, got, want)
+		}
+	}
+	for _, k := range []string{"code_challenge", "code_challenge_method"} {
+		if q.Has(k) {
+			t.Errorf("%s must be absent without a challenge", k)
+		}
+	}
+}
+
+func TestConfigAuthorizeURLKeepsExistingQuery(t *testing.T) {
+	c := Config{AuthURL: testUAAAuthURL + "?tenant=t1", ClientID: "client-a"}
+	raw := c.AuthorizeURL(testRedirectURI, "chal-a")
+	if n := strings.Count(raw, "?"); n != 1 {
+		t.Errorf("URL has %d question marks, want 1: %s", n, raw)
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		t.Fatalf("invalid URL: %v", err)
+	}
+	q := u.Query()
+	for k, want := range map[string]string{
+		"tenant":                "t1",
+		"code_challenge":        "chal-a",
+		"code_challenge_method": "S256",
+	} {
+		if got := q.Get(k); got != want {
+			t.Errorf("%s: got %q, want %q", k, got, want)
+		}
+	}
+}
+
+// TestAuthorizeURLUnchanged pins the exact output of the on-premise function.
+func TestAuthorizeURLUnchanged(t *testing.T) {
+	got := AuthorizeURL("https://sap.example.com/", "client-a", testRedirectURI, "chal-a")
+	want := "https://sap.example.com/sap/bc/sec/oauth2/authorize?client_id=client-a&code_challenge=chal-a&code_challenge_method=S256&redirect_uri=http%3A%2F%2Flocalhost%3A1234%2Fcallback&response_type=code"
+	if got != want {
+		t.Errorf("got  %s\nwant %s", got, want)
+	}
+}
