@@ -29,21 +29,35 @@ func GeneratePKCE() (verifier, challenge string, err error) {
 	return verifier, challenge, nil
 }
 
-// AuthorizeURL builds the SAP OAuth2 authorization URL using PKCE (S256 method).
-// The returned URL is:
+// AuthorizeURL builds the SAP on-premise OAuth2 authorization URL using PKCE
+// (S256 method). It is OnPremiseConfig(host, clientID, false).AuthorizeURL.
+// An empty codeChallenge leaves out the PKCE parameters (see
+// Config.AuthorizeURL). With a challenge, the returned URL is:
 //
 //	{host}/sap/bc/sec/oauth2/authorize?response_type=code&client_id=...&redirect_uri=...&code_challenge=...&code_challenge_method=S256
 func AuthorizeURL(host, clientID, redirectURI, codeChallenge string) string {
-	base := strings.TrimRight(host, "/") + "/sap/bc/sec/oauth2/authorize"
+	return OnPremiseConfig(host, clientID, false).AuthorizeURL(redirectURI, codeChallenge)
+}
 
+// AuthorizeURL builds the authorization URL for c. An empty codeChallenge
+// leaves out code_challenge and code_challenge_method (no PKCE); otherwise
+// the S256 method is announced. A query string already present on AuthURL is
+// kept.
+func (c Config) AuthorizeURL(redirectURI, codeChallenge string) string {
 	q := url.Values{}
 	q.Set("response_type", "code")
-	q.Set("client_id", clientID)
+	q.Set("client_id", c.ClientID)
 	q.Set("redirect_uri", redirectURI)
-	q.Set("code_challenge", codeChallenge)
-	q.Set("code_challenge_method", "S256")
+	if codeChallenge != "" {
+		q.Set("code_challenge", codeChallenge)
+		q.Set("code_challenge_method", "S256")
+	}
 
-	return base + "?" + q.Encode()
+	sep := "?"
+	if strings.Contains(c.AuthURL, "?") {
+		sep = "&"
+	}
+	return c.AuthURL + sep + q.Encode()
 }
 
 // tokenResponse is the JSON shape returned by the SAP token endpoint.
@@ -77,12 +91,55 @@ func httpClient(tlsSkipVerify bool) *http.Client {
 	return c
 }
 
-// postToken posts form values to the SAP token endpoint and returns the parsed TokenData.
-func postToken(host string, form url.Values, tlsSkipVerify bool) (TokenData, error) {
-	endpoint := strings.TrimRight(host, "/") + "/sap/bc/sec/oauth2/token"
+// Config describes one OAuth2 authorization server and the client registered
+// with it. OnPremiseConfig fills it for an SAP on-premise system. For SAP BTP
+// it is meant to take the XSUAA binding values: AuthURL = uaa.url +
+// "/oauth/authorize", TokenURL = uaa.url + "/oauth/token", ClientID =
+// uaa.clientid, ClientSecret = uaa.clientsecret. That use is unverified
+// against a BTP system.
+type Config struct {
+	AuthURL  string // authorization endpoint
+	TokenURL string // token endpoint
+	ClientID string
+	// ClientSecret is optional. When set, token requests authenticate with
+	// HTTP Basic and omit client_id from the body. With TLSSkipVerify the
+	// secret travels over an unverified connection.
+	ClientSecret  string
+	TLSSkipVerify bool
+}
 
-	client := httpClient(tlsSkipVerify)
-	resp, err := client.Post(endpoint, "application/x-www-form-urlencoded", strings.NewReader(form.Encode()))
+// OnPremiseConfig returns the Config for an SAP on-premise system: public
+// client, endpoints below {host}/sap/bc/sec/oauth2/.
+func OnPremiseConfig(host, clientID string, tlsSkipVerify bool) Config {
+	base := strings.TrimRight(host, "/") + "/sap/bc/sec/oauth2"
+	return Config{
+		AuthURL:       base + "/authorize",
+		TokenURL:      base + "/token",
+		ClientID:      clientID,
+		TLSSkipVerify: tlsSkipVerify,
+	}
+}
+
+// postToken posts form values to the token endpoint and returns the parsed TokenData.
+func postToken(c Config, form url.Values) (TokenData, error) {
+	// RFC 6749 section 2.3 allows one client authentication method per
+	// request: Basic with a secret, client_id in the body without one.
+	if c.ClientSecret == "" {
+		form.Set("client_id", c.ClientID)
+	}
+
+	req, err := http.NewRequest(http.MethodPost, c.TokenURL, strings.NewReader(form.Encode()))
+	if err != nil {
+		return TokenData{}, fmt.Errorf("token request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if c.ClientSecret != "" {
+		// Raw values, not the RFC 6749 section 2.3.1 form-encoding: XSUAA client
+		// IDs contain "!" and "|", and SAP's own tooling sends them unencoded.
+		req.SetBasicAuth(c.ClientID, c.ClientSecret)
+	}
+
+	resp, err := httpClient(c.TLSSkipVerify).Do(req)
 	if err != nil {
 		return TokenData{}, fmt.Errorf("token request: %w", err)
 	}
@@ -104,26 +161,40 @@ func postToken(host string, form url.Values, tlsSkipVerify bool) (TokenData, err
 	}, nil
 }
 
-// ExchangeCode exchanges an authorization code for tokens using the PKCE flow.
-// It POSTs to {host}/sap/bc/sec/oauth2/token with grant_type=authorization_code.
-func ExchangeCode(host, clientID, code, codeVerifier, redirectURI string, tlsSkipVerify bool) (TokenData, error) {
+// ExchangeCode exchanges an authorization code for tokens. An empty
+// codeVerifier sends no code_verifier (no PKCE).
+func (c Config) ExchangeCode(code, codeVerifier, redirectURI string) (TokenData, error) {
 	form := url.Values{}
 	form.Set("grant_type", "authorization_code")
 	form.Set("code", code)
-	form.Set("code_verifier", codeVerifier)
-	form.Set("client_id", clientID)
 	form.Set("redirect_uri", redirectURI)
+	if codeVerifier != "" {
+		form.Set("code_verifier", codeVerifier)
+	}
 
-	return postToken(host, form, tlsSkipVerify)
+	return postToken(c, form)
 }
 
 // RefreshToken exchanges a refresh token for new tokens.
-// It POSTs to {host}/sap/bc/sec/oauth2/token with grant_type=refresh_token.
-func RefreshToken(host, clientID, refreshToken string, tlsSkipVerify bool) (TokenData, error) {
+func (c Config) RefreshToken(refreshToken string) (TokenData, error) {
 	form := url.Values{}
 	form.Set("grant_type", "refresh_token")
 	form.Set("refresh_token", refreshToken)
-	form.Set("client_id", clientID)
 
-	return postToken(host, form, tlsSkipVerify)
+	return postToken(c, form)
+}
+
+// ExchangeCode exchanges an authorization code for tokens using the PKCE flow
+// against an SAP on-premise system; it is OnPremiseConfig(...).ExchangeCode.
+// An empty codeVerifier leaves out the PKCE parameter (see Config.ExchangeCode).
+// Use Config for any other authorization server.
+func ExchangeCode(host, clientID, code, codeVerifier, redirectURI string, tlsSkipVerify bool) (TokenData, error) {
+	return OnPremiseConfig(host, clientID, tlsSkipVerify).ExchangeCode(code, codeVerifier, redirectURI)
+}
+
+// RefreshToken exchanges a refresh token for new tokens against an SAP
+// on-premise system; it is OnPremiseConfig(...).RefreshToken. Use Config for
+// any other authorization server.
+func RefreshToken(host, clientID, refreshToken string, tlsSkipVerify bool) (TokenData, error) {
+	return OnPremiseConfig(host, clientID, tlsSkipVerify).RefreshToken(refreshToken)
 }
